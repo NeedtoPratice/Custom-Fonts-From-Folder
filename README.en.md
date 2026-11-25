@@ -22,6 +22,30 @@ Bundled fonts live in `fonts/` and are copyrighted by their respective authors:
 See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for complete copyright
 notices, and [`fonts/OFL.txt`](fonts/OFL.txt) for the full SIL OFL 1.1 text.
 
+## Add fonts
+
+Put `.ttf`, `.otf`, or `.ttc` files in `fonts/`. Subfolders are supported. Build the bundles from the mod root, then open **Options → Mod Settings → Custom Fonts From Folder** and click **Reload fonts**.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install UnityPy fonttools
+.venv/bin/python tools/build_font_bundles.py --no-install
+```
+
+The builder checks the font source, template, and output bundle. The first run upgrades old cache records, and damaged bundles are rebuilt automatically. The fonts shipped with the mod are ready to use.
+
+## Build from source
+
+Run from the mod root using the .NET 10 SDK. Set `RimWorldDir` to the game install directory and use the Harmony DLL for that game version.
+
+```sh
+dotnet build Source/CustomFontsFromFolder -c Release \
+  -p:RimWorldDir="/path/to/RimWorld" \
+  -p:HarmonyDll="/path/to/Harmony/1.7/Assemblies/0Harmony.dll"
+```
+
+The project detects 1.7 using `UnityStubs.dll`. You can also explicitly pass `-p:RimWorldVersion=1.6` or `1.7`. For 1.6, use `-p:RimWorldManaged="/path/to/Managed"` to override the default Linux `Managed` path. The build places the DLL in the version-specific `Assemblies/` directory.
+
 ## License
 
 - Mod code: MIT License (see `LICENSE`). The original implementation is

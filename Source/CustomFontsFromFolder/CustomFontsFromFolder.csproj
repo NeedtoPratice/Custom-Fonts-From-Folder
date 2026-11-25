@@ -1,6 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net472</TargetFramework>
+    <RimWorldVersion Condition="'$(RimWorldVersion)' == '' and Exists('$(RimWorldDir)/UnityStubs.dll')">1.7</RimWorldVersion>
+    <RimWorldVersion Condition="'$(RimWorldVersion)' == ''">1.6</RimWorldVersion>
+    <TargetFramework Condition="'$(RimWorldVersion)' == '1.7'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(RimWorldVersion)' != '1.7'">net472</TargetFramework>
+    <RimWorldManaged Condition="'$(RimWorldVersion)' == '1.6' and '$(RimWorldManaged)' == ''">$(RimWorldDir)/RimWorldLinux_Data/Managed</RimWorldManaged>
+    <GameReferences Condition="'$(RimWorldVersion)' == '1.6'">$(RimWorldManaged)</GameReferences>
+    <GameReferences Condition="'$(RimWorldVersion)' == '1.7'">$(RimWorldDir)</GameReferences>
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -13,20 +19,29 @@
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(RimWorldVersion)' == '1.6'">
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="All" />
   </ItemGroup>
 
-  <PropertyGroup>
-    <RimWorldManaged>/home/NeedtoPratice/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/RimWorld/RimWorldLinux_Data/Managed</RimWorldManaged>
-    <HarmonyDll>/home/NeedtoPratice/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/workshop/content/294100/2009463077/Current/Assemblies/0Harmony.dll</HarmonyDll>
-  </PropertyGroup>
-
   <ItemGroup>
     <Reference Include="Assembly-CSharp">
-      <HintPath>$(RimWorldManaged)/Assembly-CSharp.dll</HintPath>
+      <HintPath>$(GameReferences)/Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(HarmonyDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RimWorldVersion)' == '1.7'">
+    <Reference Include="UnityStubs">
+      <HintPath>$(RimWorldDir)/UnityStubs.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RimWorldVersion)' == '1.6'">
     <Reference Include="Unity.TextMeshPro">
       <HintPath>$(RimWorldManaged)/Unity.TextMeshPro.dll</HintPath>
       <Private>false</Private>
@@ -59,13 +74,20 @@
       <HintPath>$(RimWorldManaged)/UnityEngine.TextCoreTextEngineModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="0Harmony">
-      <HintPath>$(HarmonyDll)</HintPath>
-      <Private>false</Private>
-    </Reference>
   </ItemGroup>
 
+  <Target Name="CheckGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(RimWorldVersion)' != '1.6' and '$(RimWorldVersion)' != '1.7'"
+           Text="Set RimWorldVersion to 1.6 or 1.7." />
+    <Error Condition="!Exists('$(GameReferences)/Assembly-CSharp.dll')"
+           Text="Set RimWorldDir to the game install directory, or RimWorldManaged to the 1.6 Managed directory." />
+    <Error Condition="'$(RimWorldVersion)' == '1.7' and !Exists('$(RimWorldDir)/UnityStubs.dll')"
+           Text="RimWorldDir must contain the 1.7 UnityStubs.dll." />
+    <Error Condition="!Exists('$(HarmonyDll)')"
+           Text="Set HarmonyDll to the 0Harmony.dll for the selected RimWorld version." />
+  </Target>
+
   <Target Name="CopyDllToModAssemblies" AfterTargets="Build">
-    <Copy SourceFiles="$(TargetPath)" DestinationFolder="../../Assemblies" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(MSBuildProjectDirectory)/../../$(RimWorldVersion)/Assemblies" SkipUnchangedFiles="true" />
   </Target>
 </Project>

@@ -6,6 +6,7 @@
   <modVersion>1.0.0</modVersion>
   <supportedVersions>
     <li>1.6</li>
+    <li>1.7</li>
   </supportedVersions>
   <loadAfter>
     <li>Ludeon.RimWorld</li>
@@ -17,14 +18,14 @@ Loads .ttf / .otf / .ttc font files from the "fonts" folder in this mod's root d
 使用方法 / Usage:
 1. 把字体文件放入 [本模组文件夹]/fonts
    Put font files into [This mod folder]/fonts
-2. 安装 Python 依赖 / Install Python dependency:
-   python3 -m pip install --user UnityPy
+2. 按 README 创建 Python 虚拟环境并安装 UnityPy 和 fonttools。
+   Follow the README to set up a Python virtual environment with UnityPy and fonttools.
 3. 在 Mod 根目录运行打包工具 / Run the bundling tool from the mod root:
-   python3 tools/build_font_bundles.py
+   .venv/bin/python tools/build_font_bundles.py --no-install
    这会为每个字体生成对应的 .fontbundle 文件。
    This generates a .fontbundle file for every font.
-4. 重启游戏，在 选项 > Mod 设置 > Custom Fonts From Folder 中选择字体。
-   Restart the game and select the font in Options > Mod Settings > Custom Fonts From Folder.
+4. 在 选项 > Mod 设置 > Custom Fonts From Folder 中点击「重新扫描字体」，然后选择字体。
+   In Options > Mod Settings > Custom Fonts From Folder, click Reload fonts and select the font.
 
 Python 打包工具更多命令 / More bundling-tool commands:
   python3 tools/build_font_bundles.py --force

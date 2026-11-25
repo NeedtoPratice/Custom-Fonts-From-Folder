@@ -24,6 +24,30 @@ project, with human review and modification.
 完整版权声明见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)，
 SIL OFL 1.1 全文见 [`fonts/OFL.txt`](fonts/OFL.txt)。
 
+## 添加字体
+
+将 `.ttf`、`.otf` 或 `.ttc` 放进 `fonts/`，可以使用子目录。在 Mod 根目录生成字体包，然后在游戏中打开 **选项 → Mod 设置 → Custom Fonts From Folder**，点击 **重新扫描字体**。
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install UnityPy fonttools
+.venv/bin/python tools/build_font_bundles.py --no-install
+```
+
+打包器会检查源字体、模板和已有字体包。首次运行会更新旧版校验记录，损坏的字体包会自动重建。随 Mod 提供的字体包可以直接使用。
+
+## 从源码构建
+
+使用 .NET 10 SDK，从 Mod 根目录运行。将 `RimWorldDir` 换成游戏安装目录，并用对应游戏版本的 Harmony DLL。
+
+```sh
+dotnet build Source/CustomFontsFromFolder -c Release \
+  -p:RimWorldDir="/path/to/RimWorld" \
+  -p:HarmonyDll="/path/to/Harmony/1.7/Assemblies/0Harmony.dll"
+```
+
+项目通过 `UnityStubs.dll` 识别 1.7，也可以用 `-p:RimWorldVersion=1.6` 或 `1.7` 显式指定。构建 1.6 时，可以用 `-p:RimWorldManaged="/path/to/Managed"` 覆盖默认的 Linux `Managed` 路径。DLL 输出到对应版本的 `Assemblies/`。
+
 ## 许可 / License
 
 - Mod 代码：MIT License（见 `LICENSE`）。原始实现版权归 Namekuji，

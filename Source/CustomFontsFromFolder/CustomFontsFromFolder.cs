@@ -71,13 +71,15 @@ namespace CustomFontsFromFolder
 
         private static bool _osFontNamesLoaded;
         private static readonly List<string> OSInstalledFontNames = new List<string>();
-
-
-
+        private static readonly List<string> FontsNeedingBundles = new List<string>();
+        private static readonly StringComparer FontPathComparer = Path.DirectorySeparatorChar == '\\'
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
         public static readonly Dictionary<string, FontEntry> Fonts =
-            new Dictionary<string, FontEntry>(StringComparer.OrdinalIgnoreCase);
+            new Dictionary<string, FontEntry>(FontPathComparer);
 
         public static FontSettings Settings => _settings;
+        public static IReadOnlyList<string> MissingOrUnusableBundles => FontsNeedingBundles;
 
         public static string FontsDirectory =>
             _content == null ? null : Path.Combine(_content.RootDir, "fonts");
@@ -200,6 +202,9 @@ namespace CustomFontsFromFolder
             _fontsScanned = true;
             UnloadAllBundles();
             Fonts.Clear();
+            FontsNeedingBundles.Clear();
+            _osFontNamesLoaded = false;
+            OSInstalledFontNames.Clear();
 
             string directory = FontsDirectory;
             if (directory == null)
@@ -211,24 +216,6 @@ namespace CustomFontsFromFolder
             {
                 Log.Warning($"[CustomFontsFromFolder] Fonts folder does not exist: {directory}");
                 return;
-            }
-
-            try
-            {
-                if (FontConfigInterop.AddFontDirectory(directory))
-                {
-                    _osFontNamesLoaded = false;
-                    OSInstalledFontNames.Clear();
-                    Log.Message($"[CustomFontsFromFolder] Registered '{directory}' with fontconfig.");
-                }
-                else
-                {
-                    Log.Warning("[CustomFontsFromFolder] Could not register fonts folder with fontconfig; dynamic OS font lookup may not see these files.");
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warning($"[CustomFontsFromFolder] fontconfig interop failed: {ex.Message}");
             }
 
             string[] files;
@@ -244,6 +231,7 @@ namespace CustomFontsFromFolder
                 return;
             }
 
+            bool osFallbackPrepared = false;
             foreach (string file in files)
             {
                 string familyName = null;
@@ -281,32 +269,35 @@ namespace CustomFontsFromFolder
                     continue;
                 }
 
+                bool fileHasCJK = FontFileHasCJK();
+                string displayName = MakeDisplayName(key, familyName, styleName);
                 if (TryLoadBundledFont(file, out Font bundledFont, out AssetBundle bundle))
                 {
-                    bool fileHasCJK = FontFileHasCJK();
-                    bool bundledFontHasCJK = FontHasCharacter(bundledFont, '中');
-                    if (fileHasCJK && !bundledFontHasCJK)
+                    if (!fileHasCJK || FontHasCharacter(bundledFont, '中'))
                     {
-                        Log.Warning($"[CustomFontsFromFolder] Bundled font '{familyName}' from '{file}' does not expose CJK glyphs; skipping.");
-                        if (bundle != null)
+                        Fonts[key] = new FontEntry
                         {
-                            bundle.Unload(true);
-                        }
+                            Key = key,
+                            FilePath = file,
+                            DisplayName = displayName,
+                            Font = bundledFont,
+                            Bundle = bundle
+                        };
+                        Log.Message($"[CustomFontsFromFolder] Registered bundled font '{displayName}' from {file}.fontbundle.");
                         continue;
                     }
 
-                    string bundledDisplayName = MakeDisplayName(file, familyName, styleName);
-                    Fonts[key] = new FontEntry
+                    Log.Warning($"[CustomFontsFromFolder] Bundled font '{familyName}' from '{file}' does not expose CJK glyphs; trying the OS font.");
+                    bundle.Unload(true);
+                }
+
+                if (!osFallbackPrepared)
+                {
+                    osFallbackPrepared = true;
+                    if (Application.platform == RuntimePlatform.LinuxPlayer || Application.platform == RuntimePlatform.LinuxEditor)
                     {
-                        Key = key,
-                        FilePath = file,
-                        DisplayName = bundledDisplayName,
-                        OsFontNames = BuildOSFontNameCandidates(familyName, styleName),
-                        Font = bundledFont,
-                        Bundle = bundle
-                    };
-                    Log.Message($"[CustomFontsFromFolder] Registered bundled font '{bundledDisplayName}' from {file}.fontbundle.");
-                    continue;
+                        RegisterFontsWithFontConfig(directory);
+                    }
                 }
 
                 string[] osFontNames = BuildOSFontNameCandidates(familyName, styleName);
@@ -320,19 +311,19 @@ namespace CustomFontsFromFolder
                     Log.Warning($"[CustomFontsFromFolder] Failed to create dynamic OS font for '{familyName}': {ex.Message}");
                 }
 
-                if (dynamicFont == null || !dynamicFont.dynamic)
+                bool usable = dynamicFont != null && dynamicFont.dynamic &&
+                    (!fileHasCJK || FontHasCharacter(dynamicFont, '中'));
+                if (dynamicFont != null)
                 {
-                    Log.Warning($"[CustomFontsFromFolder] Font '{familyName}' from file '{file}' could not be created as a dynamic OS font. RimWorld's UI can only render dynamic OS fonts on Linux, so this file will not be listed.");
+                    UnityEngine.Object.Destroy(dynamicFont);
+                }
+                if (!usable)
+                {
+                    FontsNeedingBundles.Add(key);
+                    Log.Warning($"[CustomFontsFromFolder] No usable bundle or OS font for '{file}'. Build or rebuild its .fontbundle.");
                     continue;
                 }
 
-                if (FontFileHasCJK() && !FontHasCharacter(dynamicFont, '中'))
-                {
-                    Log.Warning($"[CustomFontsFromFolder] Font '{familyName}' from file '{file}' contains CJK glyphs, but Unity's dynamic OS font does not expose them. The font will not be listed.");
-                    continue;
-                }
-
-                string displayName = MakeDisplayName(file, familyName, styleName);
                 Fonts[key] = new FontEntry
                 {
                     Key = key,
@@ -346,6 +337,21 @@ namespace CustomFontsFromFolder
 
             Log.Message($"[CustomFontsFromFolder] Loaded {Fonts.Count} font file(s) from {directory}.");
             ResetMissingFontSelections();
+        }
+
+        private static void RegisterFontsWithFontConfig(string directory)
+        {
+            try
+            {
+                if (!FontConfigInterop.AddFontDirectory(directory))
+                {
+                    Log.Warning("[CustomFontsFromFolder] Could not register the fonts directory with fontconfig; OS font lookup may miss local files.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[CustomFontsFromFolder] Could not register the fonts directory with fontconfig: {ex.GetType().Name}");
+            }
         }
 
         public static void ApplyUIFont()
@@ -695,10 +701,8 @@ namespace CustomFontsFromFolder
             return null;
         }
 
-        private static string MakeDisplayName(string file, string familyName, string styleName)
+        private static string MakeDisplayName(string fileName, string familyName, string styleName)
         {
-            string fileName = Path.GetFileName(file);
-
             if (string.IsNullOrWhiteSpace(familyName))
             {
                 return fileName;
@@ -775,11 +779,6 @@ namespace CustomFontsFromFolder
                 candidates.Add(trimmedFamily);
             }
 
-            if (candidates.Count > 1)
-            {
-                Log.Message($"[CustomFontsFromFolder] OS font candidates for '{trimmedFamily}': {string.Join(" | ", candidates.ToArray())}");
-            }
-
             return candidates.ToArray();
         }
 
@@ -807,7 +806,6 @@ namespace CustomFontsFromFolder
                     }
                 }
 
-                Log.Message($"[CustomFontsFromFolder] Unity reports {OSInstalledFontNames.Count} installed OS font name(s): {string.Join(" | ", OSInstalledFontNames.ToArray())}");
             }
             catch (Exception ex)
             {
@@ -837,7 +835,7 @@ namespace CustomFontsFromFolder
 
     internal static class FontConfigInterop
     {
-        private const string FontConfigLibrary = "fontconfig";
+        private const string FontConfigLibrary = "libfontconfig.so.1";
 
         [DllImport(FontConfigLibrary)]
         private static extern int FcInit();
@@ -846,8 +844,7 @@ namespace CustomFontsFromFolder
         private static extern IntPtr FcConfigGetCurrent();
 
         [DllImport(FontConfigLibrary)]
-        [return: MarshalAs(UnmanagedType.I1)]
-        private static extern bool FcConfigAppFontAddDir(IntPtr config, [MarshalAs(UnmanagedType.LPStr)] string dir);
+        private static extern int FcConfigAppFontAddDir(IntPtr config, [MarshalAs(UnmanagedType.LPStr)] string dir);
 
         public static bool AddFontDirectory(string directory)
         {
@@ -856,14 +853,17 @@ namespace CustomFontsFromFolder
                 return false;
             }
 
-            FcInit();
+            if (FcInit() == 0)
+            {
+                return false;
+            }
             IntPtr config = FcConfigGetCurrent();
             if (config == IntPtr.Zero)
             {
                 return false;
             }
 
-            return FcConfigAppFontAddDir(config, directory);
+            return FcConfigAppFontAddDir(config, directory) != 0;
         }
     }
 
@@ -897,7 +897,7 @@ namespace CustomFontsFromFolder
             }
 
             Harmony harmony = new Harmony("ntp.customfontsfromfolder");
-            harmony.PatchAll();
+            harmony.PatchAll(typeof(CustomFontsFromFolderMod).Assembly);
         }
 
         public override string SettingsCategory()
@@ -915,9 +915,21 @@ namespace CustomFontsFromFolder
 
             FontManager.ScanFonts();
 
+            var missingBundles = FontManager.MissingOrUnusableBundles;
+            string bundleHelp = missingBundles.Count > 0
+                ? "这些字体需要生成或重建字体包 / Build or rebuild bundles for these fonts:\n"
+                    + string.Join("\n", missingBundles.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+                    + "\n按 README 配置 Python，并在 Mod 根目录运行下列命令 / Set up Python per the README and run from the mod folder:\n"
+                    + "python3 tools/build_font_bundles.py --force\n然后点击重新扫描 / Then click Reload fonts."
+                : null;
             int fontRowCount = 2 + FontManager.Fonts.Count * 2;
+            float viewWidth = inRect.width - 24f;
             float viewHeight = (fontRowCount + 10) * Text.LineHeight + 120f;
-            Rect viewRect = new Rect(0f, 0f, inRect.width - 24f, viewHeight);
+            if (bundleHelp != null)
+            {
+                viewHeight += Text.CalcHeight(bundleHelp, viewWidth) + 6f;
+            }
+            Rect viewRect = new Rect(0f, 0f, viewWidth, viewHeight);
 
             Widgets.BeginScrollView(inRect, ref _settingsScrollPosition, viewRect);
 
@@ -968,10 +980,15 @@ namespace CustomFontsFromFolder
                 }
             }
 
-            if (FontManager.Fonts.Count == 0)
+            if (bundleHelp != null)
             {
                 listing.Gap(6f);
-                listing.Label("未找到字体文件。请将 .ttf、.otf 或 .ttc 文件放入 fonts 文件夹，然后点击 Reload fonts。\nNo font files found. Put .ttf, .otf or .ttc files into the fonts folder and press Reload fonts.");
+                listing.Label(bundleHelp);
+            }
+            else if (FontManager.Fonts.Count == 0)
+            {
+                listing.Gap(6f);
+                listing.Label("未加载字体。请将 .ttf、.otf 或 .ttc 文件放入 fonts，按 README 生成字体包，再点击重新扫描。\nNo fonts loaded. Add .ttf, .otf or .ttc files to fonts, follow the README to build the bundles, then click Reload fonts.");
             }
 
             listing.GapLine();

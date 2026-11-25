@@ -11,16 +11,14 @@ How to add a new font:
 1. Copy the font file into this folder, for example:
    Custom Fonts From Folder/fonts/MyFont.ttf
 
-2. Run the automatic bundle builder from the mod root:
-   python3 tools/build_font_bundles.py
-
-   The script needs the Python package UnityPy:
-   python3 -m pip install --user UnityPy
+2. Set up the Python environment as described in the mod README, then run
+   the bundle builder from the mod root:
+   .venv/bin/python tools/build_font_bundles.py --no-install
 
    It will create:
    Custom Fonts From Folder/fonts/MyFont.ttf.fontbundle
 
-3. Restart RimWorld and select the font in:
+3. Click Reload fonts and select the font in:
    Options > Mod Settings > Custom Fonts From Folder
 
 Currently included:

@@ -1,0 +1,4 @@
+.venv/
+Source/**/bin/
+Source/**/obj/
+__pycache__/

@@ -3,8 +3,8 @@
 
 Scans <mod>/fonts for .ttf / .otf / .ttc files and creates a companion
 "<font file>.fontbundle" for each of them. The RimWorld mod prefers these
-bundles because the Flatpak/Steam Linux environment cannot see the host's
-installed fonts.
+bundles so fonts can load even when the game cannot discover them through
+the operating system.
 
 Requires the Python package UnityPy. If it is missing, the script will try
 to install it with pip automatically (disable with --no-install).
@@ -12,15 +12,18 @@ to install it with pip automatically (disable with --no-install).
 
 import argparse
 import hashlib
+import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MOD_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_FONTS_DIR = MOD_ROOT / "fonts"
 DEFAULT_TEMPLATE = Path(__file__).resolve().parent / "fontbundle_template"
 SUPPORTED_EXTENSIONS = {".ttf", ".otf", ".ttc"}
+BUNDLE_FORMAT = 2
 
 
 def ensure_unitypy(auto_install=True):
@@ -121,7 +124,7 @@ def get_font_names(path):
     return path.stem, "Regular"
 
 
-def font_file_hash(path):
+def file_hash(path):
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -129,36 +132,55 @@ def font_file_hash(path):
     return digest.hexdigest()
 
 
-def read_hash_file(path):
-    if not path.exists():
-        return None
+def bundle_cache_path(bundle_path):
+    return bundle_path.with_name(bundle_path.name + ".sha256")
+
+
+def bundle_inputs(relative_path, font_hash, template_hash):
+    return {
+        "format": BUNDLE_FORMAT,
+        "path": relative_path,
+        "font": font_hash,
+        "template": template_hash,
+    }
+
+
+def bundle_is_current(bundle_path, inputs):
     try:
-        text = path.read_text(encoding="utf-8").strip()
-        return text.split()[0] if text else None
-    except OSError:
-        return None
-
-
-def write_hash_file(path, digest):
-    path.write_text(digest + "\n", encoding="utf-8")
-
-
-def bundle_is_current(font_path, bundle_path, digest):
-    hash_path = Path(str(bundle_path) + ".sha256")
-    if not bundle_path.exists() or bundle_path.stat().st_size == 0:
+        cache = json.loads(bundle_cache_path(bundle_path).read_text(encoding="utf-8"))
+        return (
+            isinstance(cache, dict)
+            and cache.get("inputs") == inputs
+            and bundle_path.stat().st_size > 0
+            and cache.get("bundle") == file_hash(bundle_path)
+        )
+    except (OSError, ValueError):
         return False
-    return read_hash_file(hash_path) == digest
 
 
-def build_bundle(font_path, bundle_path, family, style, template_path):
+def atomic_write(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary_path = Path(handle.name)
+        try:
+            handle.write(data)
+            handle.close()
+            temporary_path.replace(path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+
+def build_bundle(font_path, bundle_path, relative_path, template_data, template_hash):
     import UnityPy
 
     data = font_path.read_bytes()
-    stem = font_path.stem
-    bundle_name = slugify(stem)
+    family, style = get_font_names(font_path)
+    print(f"BUILD  {relative_path}  family={family!r} style={style!r}")
+
+    path_hash = hashlib.sha256(relative_path.encode("utf-8")).hexdigest()[:24]
+    bundle_name = f"{slugify(font_path.stem)[:64]}-{path_hash}"
     internal_name = f"CAB-{bundle_name}"
 
-    env = UnityPy.load(str(template_path))
+    env = UnityPy.load(template_data)
     bundle = next(iter(env.files.values()))
 
     font_obj = None
@@ -182,7 +204,7 @@ def build_bundle(font_path, bundle_path, family, style, template_path):
     asset_bundle = asset_bundle_obj.read()
     asset_bundle.m_Name = bundle_name
     asset_bundle.m_AssetBundleName = bundle_name
-    new_container_key = f"assets/fonts/{bundle_name}.ttf"
+    new_container_key = f"assets/fonts/{bundle_name}{font_path.suffix.lower()}"
     asset_bundle.m_Container = [
         (new_container_key, info) for _, info in asset_bundle.m_Container
     ]
@@ -194,9 +216,13 @@ def build_bundle(font_path, bundle_path, family, style, template_path):
     serialized_file.name = internal_name
     bundle.files = {internal_name: serialized_file}
 
-    bundle_path.write_bytes(bundle.save(packer="lz4"))
-    hash_path = Path(str(bundle_path) + ".sha256")
-    write_hash_file(hash_path, hashlib.sha256(data).hexdigest())
+    bundle_data = bundle.save(packer="lz4")
+    cache = {
+        "inputs": bundle_inputs(relative_path, hashlib.sha256(data).hexdigest(), template_hash),
+        "bundle": hashlib.sha256(bundle_data).hexdigest(),
+    }
+    atomic_write(bundle_path, bundle_data)
+    atomic_write(bundle_cache_path(bundle_path), (json.dumps(cache, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def clean_orphaned_bundles(fonts_dir):
@@ -207,9 +233,7 @@ def clean_orphaned_bundles(fonts_dir):
             bundle_path.unlink()
             removed.append(bundle_path)
 
-            hash_path = Path(str(bundle_path) + ".sha256")
-            if hash_path.exists():
-                hash_path.unlink()
+            bundle_cache_path(bundle_path).unlink(missing_ok=True)
     return removed
 
 
@@ -236,6 +260,8 @@ def main():
     template_path = args.template
     if not template_path.is_file():
         sys.exit(f"Template bundle does not exist: {template_path}")
+    template_data = template_path.read_bytes()
+    template_hash = hashlib.sha256(template_data).hexdigest()
 
     font_files = sorted(
         path for path in fonts_dir.rglob("*")
@@ -253,23 +279,21 @@ def main():
 
     for font_path in font_files:
         bundle_path = Path(str(font_path) + ".fontbundle")
-        digest = font_file_hash(font_path)
-
-        if not args.force and bundle_is_current(font_path, bundle_path, digest):
-            skipped.append(font_path)
-            print(f"SKIP   {font_path.name} (bundle already current)")
-            continue
-
-        family, style = get_font_names(font_path)
-        print(f"BUILD  {font_path.name}  family={family!r} style={style!r}")
-
+        relative_path = font_path.relative_to(fonts_dir).as_posix()
         try:
-            build_bundle(font_path, bundle_path, family, style, template_path)
+            if not args.force:
+                inputs = bundle_inputs(relative_path, file_hash(font_path), template_hash)
+                if bundle_is_current(bundle_path, inputs):
+                    skipped.append(font_path)
+                    print(f"SKIP   {relative_path} (bundle already current)")
+                    continue
+
+            build_bundle(font_path, bundle_path, relative_path, template_data, template_hash)
             built.append(font_path)
             print(f"       -> {bundle_path.name} ({bundle_path.stat().st_size} bytes)")
         except Exception as exc:
             failed.append(font_path)
-            print(f"ERROR  {font_path.name}: {exc}")
+            print(f"ERROR  {relative_path}: {exc}")
 
     if args.clean:
         removed = clean_orphaned_bundles(fonts_dir)
